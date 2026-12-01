@@ -1,0 +1,310 @@
+CREATE TABLE accounts
+(
+    id      SERIAL PRIMARY KEY,
+    name    VARCHAR(100) NOT NULL,
+    balance DECIMAL(10, 2) DEFAULT 0.00
+);
+CREATE TABLE products
+(
+    id      SERIAL PRIMARY KEY,
+    shop    VARCHAR(100)   NOT NULL,
+    product VARCHAR(100)   NOT NULL,
+    price   DECIMAL(10, 2) NOT NULL
+);
+-- Insert test data
+INSERT INTO accounts (name, balance)
+VALUES ('Alice', 1000.00),
+       ('Bob', 500.00),
+       ('Wally', 750.00);
+INSERT INTO products (shop, product, price)
+VALUES ('Joe''s Shop', 'Coke', 2.50),
+       ('Joe''s Shop', 'Pepsi', 3.00);
+
+Begin;
+Update accounts
+set balance=balance - 100.00
+where name = 'Alice';
+update accounts
+set balance=balance + 100.00
+where name = 'Bob';
+commit;
+select *
+from accounts;
+--a)alice=900;bob=600;
+--b)it is important to keep data accurate and atomicity;\
+--с)money from alice would be talen, but bob wont get the money< so it leads data inconsistency
+
+begin;
+update accounts
+set balance=balance - 500.00
+where name = 'Alice';
+select *
+from accounts
+where name = 'Alice';
+rollback;
+SELECT *
+FROM accounts
+WHERE name = 'Alice';
+--a) 400.00
+--b) 900.00
+--c) in situation like that, where the transaction is wrong
+
+begin;
+update accounts
+set balance =balance - 100.00
+where name = 'Alice';
+savepoint my_savepoint;
+update accounts
+set balance=balance + 100.00
+where name = 'Bob';
+rollback to my_savepoint;
+update accounts
+set balance=balance + 100.00
+where name = 'Wally';
+commit;
+select *
+from accounts;
+--a)bob=600; alice=800; wally=850;
+--b)nothing happened with bobs fund, because we rollback to our savepoint;
+--c)savepoint is good to save your transaction, so when you are doing wrong in new transaction we could just rollback to savepoint;
+
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED;
+select*
+from products
+where shop = 'Joe''s Shop';
+commit;
+rollback;
+begin;
+delete
+from products
+where shop = 'Joe''s Shop';
+insert into products (shop, product, price)
+values ('Joe''s Shop', 'Fanta', 3.50);
+commit;
+
+rollback;
+--a)
+--before commit of terminal 2< we have coke 2, pepsi 3, after commit  we have fanta 3,5
+
+BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SELECT *
+FROM products
+WHERE shop = 'Joe''s Shop';
+SELECT *
+FROM products
+WHERE shop = 'Joe''s Shop';
+COMMIT;
+BEGIN;
+DELETE
+FROM products
+WHERE shop = 'Joe''s Shop';
+INSERT INTO products (shop, product, price)
+VALUES ('Joe''s Shop', 'Fanta', 3.50);
+COMMIT;
+--b)in both select queries erminal 1 sees the original data — Coke (2.50) and Pepsi (3.00), because it uses a snapshot of the data from when the transaction started.
+
+--c)READ COMMITTED: Each query (SELECT) sees the latest data that was committed right before that specific query started. Because of this, if you read the data again inside the same transaction, the data can change
+--c)SERIALIZABLE: The transaction is isolated so that it acts as if transactions run strictly one after another
+
+Begin transaction isolation level repeatable read;
+select max(price), min(price)
+from products
+where shop = 'Joe''s Shop';
+SELECT MAX(price), MIN(price)
+FROM products
+WHERE shop = 'Joe''s Shop';
+COMMIT;
+
+BEGIN;
+INSERT INTO products (shop, product, price)
+VALUES ('Joe''s Shop', 'Sprite', 4.00);
+COMMIT;
+--a) no, it doesnt see sprite.
+--b)phantom read happens when inside inside one transaction you run the same search query again  and get a diff set of rows;
+--c)serializable
+
+begin transaction isolation level read uncommitted;
+select *
+from products
+where shop = 'Joe''s Shop';
+SELECT *
+FROM products
+WHERE shop = 'Joe''s Shop';
+SELECT *
+FROM products
+WHERE shop = 'Joe''s Shop';
+COMMIT;
+
+BEGIN;
+UPDATE products
+SET price = 99.99
+WHERE product = 'Fanta';
+rollback;
+--a) In the classic READ UNCOMMITTED model, Terminal 1 could see the price 99.99 before ROLLBACK, and after the rollback in Terminal 2, see the old price (3.50) again. This is a problem because the transaction uses unconfirmed data that can be canceled, so business logic or a report can end up using fake or canceled values.
+--b)A dirty read happens when a transaction reads data that another transaction changed at the same time, but has not saved yet (COMMIT), and may cancel later
+--c)You should avoid READ UNCOMMITTED in most apps because it allows reading inconsistent, temporary, or later-canceled data.
+
+do
+$$
+    DECLARE
+        v_bob_balance decimal(10, 2);
+    begin
+        select balance
+        into v_bob_balance
+        from accounts
+        where name = 'Bob'
+            for update;
+        if not found then
+            raise exception 'account for bob not found';
+        end if;
+        IF v_bob_balance < 200.00 THEN
+            RAISE EXCEPTION 'Insufficient funds for Bob: current balance = %', v_bob_balance;
+        END IF;
+
+        UPDATE accounts
+        SET balance = balance - 200.00
+        WHERE name = 'Bob';
+
+        UPDATE accounts
+        SET balance = balance + 200.00
+        WHERE name = 'Wally';
+
+        raise notice 'Transfer of 200.00 from Bob to Wally completed successfully.';
+    END
+$$;
+
+begin;
+
+insert into products(shop, product, price)
+values ('Joe''s Shop', '7up', 2.00);
+savepoint sp_1;
+
+UPDATE products
+SET price = 2.80
+WHERE product = '7Up';
+savepoint sp_2;
+
+DELETE
+FROM products
+WHERE product = '7Up';
+savepoint sp_3;
+
+rollback to sp_1;
+commit;
+select *
+from products
+order by id;
+--7up stays at the shop< because we rolled back through delete and update to the sp_1;
+
+
+--Suppose Alice has a balance of 100.00, and two sessions (Session 1 and Session 2) simultaneously try to withdraw 80.00 each (total 160.00, which exceeds the available balance).
+UPDATE accounts
+SET balance = 100.00
+WHERE name = 'Alice';
+
+--read commited;
+begin transaction isolation level read committed;
+SELECT balance
+FROM accounts
+WHERE name = 'Alice';
+
+BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SELECT balance
+FROM accounts
+WHERE name = 'Alice';
+
+UPDATE accounts
+SET balance = balance - 80.00
+WHERE name = 'Alice';
+COMMIT;
+
+UPDATE accounts
+SET balance = balance - 80.00
+WHERE name = 'Alice';
+COMMIT;
+--balance is -60;
+
+UPDATE accounts
+SET balance = 100.00
+WHERE name = 'Alice';
+--REPEATABLE READ
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SELECT balance FROM accounts WHERE name = 'Alice';
+
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SELECT balance FROM accounts WHERE name = 'Alice';
+
+UPDATE accounts
+SET balance = balance - 80.00
+WHERE name = 'Alice';
+COMMIT;
+
+UPDATE accounts
+SET balance = balance - 80.00
+WHERE name = 'Alice';
+rollback;
+--Under REPEATABLE READ and SERIALIZABLE, PostgreSQL detects the concurrent modification and aborts the second transaction (could not serialize access due to concurrent update), preventing silent overwrite.
+
+--4
+DROP TABLE IF EXISTS Sells;
+
+CREATE TABLE Sells (
+    shop VARCHAR(100) NOT NULL,
+    product VARCHAR(100) NOT NULL,
+    price DECIMAL(10, 2) NOT NULL
+);
+
+INSERT INTO Sells (shop, product, price) VALUES
+    ('Joe''s Shop', 'A', 10.00),
+    ('Joe''s Shop', 'B', 20.00);
+
+-- 1. Joe lowers product B price to 5.00 (now A = 10.00, B = 5.00)
+UPDATE Sells
+SET price = 5.00
+WHERE shop = 'Joe''s Shop' AND product = 'B';
+
+-- 2. Sally reads MAX(price) -> gets 10.00
+SELECT MAX(price) AS max_price
+FROM Sells
+WHERE shop = 'Joe''s Shop';
+
+-- 3. Joe raises prices to a new range (15.00 and 25.00) in separate statements
+UPDATE Sells
+SET price = 15.00
+WHERE shop = 'Joe''s Shop' AND product = 'A';
+
+UPDATE Sells
+SET price = 25.00
+WHERE shop = 'Joe''s Shop' AND product = 'B';
+
+-- 4. Sally reads MIN(price) -> gets 15.00
+SELECT MIN(price) AS min_price
+FROM Sells
+WHERE shop = 'Joe''s Shop';
+
+-- Reset to initial data (A = 10.00, B = 20.00)
+UPDATE Sells SET price = 10.00 WHERE shop = 'Joe''s Shop' AND product = 'A';
+UPDATE Sells SET price = 20.00 WHERE shop = 'Joe''s Shop' AND product = 'B';
+-- [Sally] Start a single transaction with a consistent snapshot
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+
+SELECT MAX(price) AS max_price
+FROM Sells
+WHERE shop = 'Joe''s Shop'; -- 20.00
+-- [Joe] Perform all price updates atomically in one transactionBEGIN;
+
+UPDATE Sells
+SET price = 15.00
+WHERE shop = 'Joe''s Shop' AND product = 'A';
+
+UPDATE Sells
+SET price = 25.00
+WHERE shop = 'Joe''s Shop' AND product = 'B';
+
+COMMIT;
+-- [Sally] Second query uses the same snapshot
+SELECT MIN(price) AS min_price
+FROM Sells
+WHERE shop = 'Joe''s Shop'; -- 15.00
+
+COMMIT;
